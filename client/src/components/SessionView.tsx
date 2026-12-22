@@ -247,7 +247,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      <SessionToolbar fullscreen={immersive}>
+      <SessionToolbar fullscreen={immersive} session={s}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
           {immersive && multi ? (

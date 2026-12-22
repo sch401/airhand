@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { attachSessionPointer } from "../lib/cursor";
 import { useT } from "../lib/i18n";
+import type { RemoteSession } from "../lib/session";
 import { store, useStore } from "../lib/store";
 import { TOOLBAR_EDGES, watchToolbarEdge } from "../lib/toolbar";
 import { IconExpand, IconShrink, IconToolbar } from "./Icons";
 import { Popover } from "./Popover";
 
 /** 桌面、终端和单独窗口共用。只有网页版的应用弹窗从顶部唤出工具栏。 */
-export function SessionToolbar({ fullscreen, popout = false, application = false, children }: {
+export function SessionToolbar({ fullscreen, popout = false, application = false, session, children }: {
+  session?: RemoteSession;
   fullscreen: boolean;
   popout?: boolean;
   application?: boolean;
@@ -14,6 +17,13 @@ export function SessionToolbar({ fullscreen, popout = false, application = false
 }) {
   const edge = useStore((st) => fullscreen ? st.toolbarEdge : application ? "top" : undefined);
   const bar = useRef<HTMLElement>(null);
+  const software = useStore((st) => st.softwareCursor)
+    && session?.state === "live" && session.mode === "desktop"
+    && session.mouseMode !== "game" && !session.annotating
+    && session.hostPlatform !== "android" && session.hostPlatform !== "ios";
+  useLayoutEffect(() => {
+    if (software) return attachSessionPointer(bar.current!);
+  }, [software]);
   // 在全屏中切换连接时鼠标还在工具栏上，先显示新工具栏。
   const [revealed, setRevealed] = useState(!!edge);
   useEffect(() => {

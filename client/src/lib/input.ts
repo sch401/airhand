@@ -548,7 +548,10 @@ export class RemoteInput {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
     if (this.waitForPress) {
-      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      if (edge !== "down" && (edge === "up" || e.buttons)) {
+        if (e.pointerType === "mouse" && !this.relative) this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+        return;
+      }
       this.waitForPress = false;
     }
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
@@ -599,7 +602,9 @@ export class RemoteInput {
       }, { signal });
     }
     on("pointerenter", e => {
-      if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+      if (!this._interactive || e.pointerType !== "mouse") return;
+      if (e.buttons && !this.buttons && !this.locked && c.closest("[data-software-session]")) this.waitForPress = true;
+      this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
     });
     on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => {

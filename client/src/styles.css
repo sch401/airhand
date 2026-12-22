@@ -2396,6 +2396,17 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   .annotation-tools [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
 }
 /* 与 clientX/Y 一样相对当前窗口；不随 1:1 画面滚动，不撑开滚动区，不挡住点击。 */
+[data-software-session], [data-software-session] * {
+  cursor: none !important;
+}
+.software-cursor.chrome-pointer {
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+}
+.software-cursor.chrome-pointer[hidden] {
+  display: none;
+}
 .software-cursor {
   position: fixed;
   z-index: 1;
