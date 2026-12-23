@@ -45,10 +45,14 @@ export class LocalCursor {
       if (e.pointerType === "pen") return this.leave();
       if (e.pointerType !== "mouse" || doc.pointerLockElement) return;
       const el = e.target as Element;
-      // 画面内（包括捕获指针拖过工具栏时）由 RemoteInput 更新坐标和热点。
-      if (this.screen.contains(el)) return;
+      if (this.screen.contains(el)) {
+        // 标注等暂停控制期间 RemoteInput 不处理移动。仍要记住画面上的位置，
+        // 否则按 Esc 或对方撤回标注时会在上一个工具按钮处恢复光标。
+        if (!this.software) this.move({ clientX: e.clientX, clientY: e.clientY });
+        return;
+      }
       const hand = el.closest('button:enabled, a[href], label, [role="button"], input:enabled, select:enabled');
-      this.move({ clientX: e.clientX, clientY: e.clientY }, hand ? HAND : ARROW);
+      this.update({ clientX: e.clientX, clientY: e.clientY }, hand ? HAND : ARROW);
     };
     for (const type of ["pointerover", "pointermove", "pointerdown"] as const) {
       root.addEventListener(type, move, { capture: true, passive: true, signal });
@@ -75,8 +79,18 @@ export class LocalCursor {
     this.render();
   }
 
+  /** 拖动时事件目标固定在画面上，只有绘制按实际命中位置切换，按键仍交给原来的画面。 */
+  move(at: Point, dragging = false) {
+    if (dragging && this.software && this.root) {
+      const hit = this.screen.ownerDocument.elementFromPoint(at.clientX, at.clientY);
+      if (!hit || !this.root.contains(hit)) return this.leave();
+      if (!this.screen.contains(hit)) return this.update(at, ARROW);
+    }
+    this.update(at, null);
+  }
+
   /** 只记坐标，不持有事件。对方换光标或解除隐藏时，鼠标没动也能在原位显示。 */
-  move(at: Point, ui: CursorShape | null = null) {
+  private update(at: Point, ui: CursorShape | null) {
     const changed = this.ui !== ui;
     this.ui = ui;
     this.at = at;
@@ -86,8 +100,8 @@ export class LocalCursor {
   }
 
   /** 边缘滚动推回系统指针的异步结果可能晚于 pointerleave，不能把光标重新画出来。 */
-  repoint(at: Point) {
-    if (this.at && !this.ui) this.move(at);
+  repoint(at: Point, dragging = false) {
+    if (this.at && (!this.ui || dragging)) this.move(at, dragging);
   }
 
   leave(next?: EventTarget | null) {
@@ -113,7 +127,14 @@ export class LocalCursor {
         : this.software ? "default" : `url(${shape.url}) ${shape.hx} ${shape.hy}, default`;
       return;
     }
-    const { url, hx, hy } = shape === "default" ? ARROW : shape;
+    // 远端像素只能在画面层里显示。切换层时不用旧 img，避免新图片解码前露出上一张。
+    const icon = shape === "default" ? ARROW : shape;
+    const layer = icon === ARROW || icon === HAND ? screen.ownerDocument.body : screen;
+    if (this.image && this.image.parentElement !== layer) {
+      this.image.remove();
+      this.image = null;
+    }
+    const { url, hx, hy } = icon;
     const img = this.image ?? screen.ownerDocument.createElement("img");
     if (img.src !== url) img.src = url;
     img.style.left = `${-hx}px`;
@@ -122,8 +143,7 @@ export class LocalCursor {
       img.className = "software-cursor";
       img.alt = "";
       img.draggable = false;
-      // 不受画面滚动、工具栏动画或菜单裁切影响。只有确实画出光标才隐藏系统指针。
-      screen.ownerDocument.body.appendChild(img);
+      layer.appendChild(img);
       this.image = img;
       this.root?.setAttribute("data-software-session", "");
       screen.style.cursor = "none";
