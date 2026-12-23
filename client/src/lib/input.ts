@@ -300,7 +300,7 @@ export class RemoteInput {
     this.cancelEscHold();
     this.unlock();
   }
-  dispose() { this.reset(); this.abort.abort(); this.ime?.field.remove(); }
+  dispose() { this.reset(); this.cursor.detach(); this.abort.abort(); this.ime?.field.remove(); }
   releaseAll() {
     this.ime?.reset();
     if (this.captionPress) this.waitForPress = true;
@@ -603,10 +603,11 @@ export class RemoteInput {
     }
     on("pointerenter", e => {
       if (!this._interactive || e.pointerType !== "mouse") return;
-      if (e.buttons && !this.buttons && !this.locked && c.closest("[data-software-session]")) this.waitForPress = true;
+      // 在工具栏等画面外按下的键不能靠移动事件补成远端点击，与光标绘制方式无关。
+      if (e.buttons && !this.buttons && !this.locked) this.waitForPress = true;
       this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
     });
-    on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
+    on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(e.relatedTarget); });
     on("pointermove", e => {
       if (!this._interactive) return;
       const down = this.captionPress;

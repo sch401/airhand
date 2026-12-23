@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RemoteInput, isLockShortcut, physicalCode } from "../src/lib/input.ts";
 import { ApplicationWindow } from "../src/lib/application-window.ts";
-import { attachSessionPointer } from "../src/lib/cursor.ts";
 
 /** 记下注册的事件处理函数，测试里直接调用 */
 function fakeCanvas() {
@@ -441,56 +440,88 @@ test("mouse moves coalesce, ordered key edges stay in bounded batches", async ()
   input.dispose();
 });
 
-test("软件光标进入悬浮栏和菜单后继续移动，回到画面或失焦时隐藏，关闭时清理", () => {
-  const win = Object.assign(new EventTarget(), { AbortController });
-  const img = { hidden: false, style: {} as Record<string, string>, src: "", remove() { mounted = false; } };
-  let mounted = false;
-  const doc = Object.assign(new EventTarget(), {
+test("进入全屏前接手按钮上的指针，画面、热区和菜单共用光标；失焦、触控笔和退出全屏时恢复系统指针", () => {
+  const { canvas, fire } = fakeCanvas();
+  const win = new EventTarget();
+  const images = new Set<unknown>();
+  const img = { style: {} as Record<string, string>, src: "", remove() { images.delete(this); } };
+  const doc = canvas.ownerDocument = Object.assign(new EventTarget(), {
     defaultView: win, pointerLockElement: null as object | null,
     createElement: () => img,
-    body: { appendChild(child: unknown) { mounted = child === img; } },
+    body: { appendChild(child: unknown) { images.add(child); } },
   });
-  let over = "edge";
+  canvas.style = {};
+  let over = "button";
+  canvas.contains = () => over === "screen";
   let enabled = false;
   const root = Object.assign(new EventTarget(), {
+    ownerDocument: doc,
+    nodeType: 1,
+    contains(node: unknown) { return node === this; },
     setAttribute(name: string) { enabled = name === "data-software-session"; },
     removeAttribute(name: string) { if (name === "data-software-session") enabled = false; },
-    closest(selector: string) {
-      if (selector === ".remote-screen") return over === "screen";
-      return selector.includes("button") && over === "button";
-    },
+    closest(selector: string) { return selector.includes("button") && over === "button"; },
   });
-  const stop = attachSessionPointer({ ownerDocument: doc, closest: () => root } as unknown as HTMLElement);
-  const move = (target: string, clientX: number) => {
+  const input = new RemoteInput(canvas, () => true, () => assert.fail("本机操作不应发送到远端"));
+  input.interactive = true;
+  const cursor = input.cursor;
+  cursor.attach(root as unknown as HTMLElement);
+  const move = (target: string, clientX: number, pointerType = "mouse", type = "pointermove") => {
     over = target;
-    root.dispatchEvent(Object.assign(new Event("pointermove"), { pointerType: "mouse", clientX, clientY: 20 }));
+    root.dispatchEvent(Object.assign(new Event(type), { pointerType, clientX, clientY: 20 }));
   };
-  assert.ok(enabled && mounted && img.hidden);
+  const check = (visible: boolean) => {
+    assert.equal(images.size, visible ? 1 : 0);
+    assert.equal(enabled, visible);
+  };
+  cursor.set("default", false);
+  move("button", 50, "mouse", "pointerdown");
+  check(false);
+  cursor.set("default", true);
+  check(true);
+  const hand = img.src;
+  assert.equal(img.style.transform, "translate3d(50px, 20px, 0)");
+  const shape = { url: "remote", hx: 7, hy: 8 };
+  cursor.set(shape, true);
+  cursor.repoint({ clientX: 100, clientY: 100 });
+  assert.equal(img.src, hand, "远端光标包不改变工具栏的手形");
+  assert.equal(img.style.transform, "translate3d(50px, 20px, 0)");
   move("edge", 20);
-  assert.equal(img.hidden, false);
-  const arrow = img.src;
-  move("button", 50);
-  assert.notEqual(img.src, arrow);
-  const first = img.style.transform;
-  move("button", 90);
-  assert.notEqual(img.style.transform, first);
+  assert.notEqual(img.src, hand);
   move("screen", 100);
-  assert.equal(img.hidden, true);
+  fire("pointerenter", { pointerType: "mouse", clientX: 100, clientY: 20 });
+  check(true);
+  assert.equal(img.src, shape.url);
+  assert.equal(img.style.left, "-7px");
+  fire("pointerleave", { pointerType: "mouse", relatedTarget: root });
+  check(true);
   move("button", 80);
+  assert.equal(img.src, hand);
   win.dispatchEvent(new Event("blur"));
-  assert.equal(img.hidden, true);
+  check(false);
+  assert.equal(canvas.style.cursor, "default");
+  move("button", 81);
+  move("button", 82, "pen");
+  check(false);
+  move("button", 83);
   doc.pointerLockElement = {};
+  doc.dispatchEvent(new Event("pointerlockchange"));
   move("edge", 90);
-  assert.equal(img.hidden, true);
+  check(false);
   doc.pointerLockElement = null;
-  stop();
+  move("button", 95);
+  cursor.set(shape, false);
+  check(false);
+  assert.equal(canvas.style.cursor, "url(remote) 7 8, default");
+  cursor.set(shape, true);
+  check(true);
+  input.dispose();
   move("button", 70);
-  assert.ok(img.hidden && !enabled && !mounted);
+  check(false);
 });
 
 test("从工具栏按住鼠标移进画面时光标跟随，松开后下一次点击照常发给远端", async () => {
   const { canvas, fire } = fakeCanvas();
-  canvas.closest = (selector: string) => selector === "[data-software-session]" ? canvas : null;
   const sent: any[] = [];
   const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
   input.interactive = true;
@@ -517,12 +548,12 @@ test("软件光标跟随本机绝对坐标，点击后继续移动；切回系�
   canvas.style = {};
   canvas.ownerDocument = Object.assign(new EventTarget(), {
     defaultView: win,
+    body: { appendChild: (img: any) => images.push(img) },
     createElement(tag: string) {
       assert.equal(tag, "img");
       return { style: {}, remove() { images.splice(images.indexOf(this), 1); } };
     },
   });
-  canvas.appendChild = (img: any) => images.push(img);
   const sent: any[] = [];
   const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
   input.interactive = true;

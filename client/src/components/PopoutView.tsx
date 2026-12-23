@@ -59,7 +59,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application} session={s}>
+      {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
         <span className={`dot ${s.state}`} />
         <span className="popout-title ellipsis" title={title}>{title}</span>
         <span className="popout-stats">
