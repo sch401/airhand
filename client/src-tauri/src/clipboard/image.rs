@@ -23,6 +23,106 @@ fn rgba_len(width: usize, height: usize) -> Option<usize> {
     (n <= MAX_RGBA).then_some(n)
 }
 
+pub(super) fn read() -> Result<ImageData<'static>, arboard::Error> {
+    let image = with_clipboard(|c| c.get_image());
+    #[cfg(windows)]
+    if matches!(image, Err(arboard::Error::ConversionFailure)) {
+        return dibv5::read();
+    }
+    image
+}
+
+#[cfg(windows)]
+mod dibv5 {
+    use super::{ImageData, MAX_RGBA, rgba_len};
+    use arboard::Error;
+    use clipboard_win::{Clipboard, formats::CF_DIBV5};
+
+    const HEADER: usize = 124;
+
+    // PixPin 只提供位图。arboard 将带透明通道的 32 位 BI_RGB 改为 BI_BITFIELDS，
+    // image 0.25.10 又在 V5 头之后跳过 12 字节，导致读到末尾时缺少三个像素。
+    pub(super) fn read() -> Result<ImageData<'static>, Error> {
+        let mut dib = Vec::new();
+        {
+            let _clipboard = Clipboard::new().map_err(|_| Error::ClipboardOccupied)?;
+            let size = clipboard_win::size(CF_DIBV5).ok_or(Error::ContentNotAvailable)?;
+            if size.get() > HEADER + MAX_RGBA {
+                return Err(Error::ConversionFailure);
+            }
+            clipboard_win::raw::get_vec(CF_DIBV5, &mut dib)
+                .map_err(|_| Error::ConversionFailure)?;
+        }
+        decode(&dib).ok_or(Error::ConversionFailure)
+    }
+
+    // 只接受像素紧跟 V5 头的标准 BGRA 位图。掩码已在头内，正高度表示自底向上。
+    fn decode(dib: &[u8]) -> Option<ImageData<'static>> {
+        let (header, pixels) = dib.split_at_checked(HEADER)?;
+        let field = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+        if field(0) != HEADER as u32
+            || header[12..16] != [1, 0, 32, 0]
+            || field(32) != 0
+            || field(116) != 0
+        {
+            return None;
+        }
+        match (field(16), field(40), field(44), field(48)) {
+            (0, 0, 0, 0) | (0 | 3, 0xff0000, 0xff00, 0xff) => {}
+            _ => return None,
+        }
+        let opaque = match field(52) {
+            0 => true,
+            0xff000000 => false,
+            _ => return None,
+        };
+        let width = field(4) as usize;
+        let signed_height = field(8) as i32;
+        let height = signed_height.unsigned_abs() as usize;
+        let len = rgba_len(width, height)?;
+        if pixels.len() != len {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(len);
+        let stride = width * 4;
+        for y in 0..height {
+            let row = if signed_height > 0 { height - 1 - y } else { y };
+            for p in pixels[row * stride..(row + 1) * stride].chunks_exact(4) {
+                rgba.extend_from_slice(&[p[2], p[1], p[0], if opaque { 255 } else { p[3] }]);
+            }
+        }
+        Some(ImageData {
+            width,
+            height,
+            bytes: rgba.into(),
+        })
+    }
+
+    #[test]
+    fn pixpin_dibv5_roundtrips_through_clipboard_png() {
+        let mut dib = vec![0; HEADER];
+        dib[..4].copy_from_slice(&(HEADER as u32).to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes());
+        dib[12..16].copy_from_slice(&[1, 0, 32, 0]);
+        dib[52..56].copy_from_slice(&0xff000000u32.to_le_bytes());
+        dib.extend_from_slice(&[3, 2, 1, 80, 6, 5, 4, 255]);
+        let image = decode(&dib).unwrap();
+        let Some(super::Clip::Image { png, .. }) = super::encode(&image) else {
+            panic!()
+        };
+        let result = super::decode(&png).unwrap();
+        assert_eq!((result.width, result.height), (1, 2));
+        assert_eq!(&*result.bytes, &[4, 5, 6, 255, 1, 2, 3, 80]);
+
+        dib[8..12].copy_from_slice(&(-2i32).to_le_bytes());
+        dib[52..56].fill(0);
+        assert_eq!(&*decode(&dib).unwrap().bytes, &[1, 2, 3, 255, 4, 5, 6, 255]);
+        dib.pop();
+        assert!(decode(&dib).is_none());
+    }
+}
+
 // 比较尺寸和像素而不是 PNG 字节：系统剪贴板不保留编码方式。
 fn pixel_hash(image: &ImageData<'_>) -> u64 {
     hash(("rgba", image.width, image.height, image.bytes.as_ref()))
